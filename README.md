@@ -21,6 +21,7 @@ DSH Web 的**定时发送** Cordis 客户端插件：在输入框右侧提供「
 - **任务操作**：`发送` 跳过定时立即发出并关闭弹窗；`编辑` 把任务文字回填输入框以便修改后重新设定；`✕` 纯删除，不影响输入框内容。
 - **localStorage 持久化**（`dsh.sched-send.v1`）：任务与自定义偏好刷新后自动恢复；恢复时未到期任务保留、**15 分钟内过期的自动补发**、更早的过期任务丢弃。
 - **防误覆盖**：到点发送前若输入框内容已被修改，自动取消本次发送而不是覆盖新内容。
+- **附件一起定时**（v1.4.0 起）：输入框里已挂好的图片 / 文件会随任务一起排期——设定时把附件从草稿里摘下（不销毁浏览器对象），到点再挂回并发送；**纯附件消息**（不写文字）也可以设定。附件字节会同时写入本机 IndexedDB，刷新页面后仍能重建附件照常发送；无法重建时任务转入「待处理」，由你选择 **重试** / **只发文字** / **删除**，绝不静默发一条丢了附件的消息。
 - **无障碍与性能**：全部可交互元素带 `:focus-visible` 焦点环；动画遵循 `prefers-reduced-motion`；脉冲动画仅使用 transform/opacity。
 - **DSH 0.2.0 兼容**：适配新版槽位契约（`useInput` hook 取草稿状态），配置弹窗改为视口居中模态，在新建会话（输入框居中）时不再溢出屏幕。**本版本起要求 DSH ≥ 0.2.0**。
 
@@ -57,6 +58,7 @@ dsh-sleep-send/
 ├── index.js          # host 侧 cordis 插件骨架（纯 client 插件，无 host 逻辑）
 ├── client.js         # 浏览器端：window.__ModuleLoader__.load({ id, factory })
 ├── cordis.patch.yml  # bundle patch：注册 dsh-sleep-send 条目
+├── test/             # 附件行为回归测试（node --test）
 └── package.json      # dsh.bundle.patch + dsh.client.platform: "web"
 ```
 
@@ -66,12 +68,13 @@ dsh-sleep-send/
   - `require("react")` 获取 React；`apply(ctx)` 中的 `ctx` 为 client root context；
   - 通过 `ctx.get("slots")` 访问 `conversation.input.right` 与 `conversation.input.overlay` 槽位；
   - 调度定时器优先使用 cordis `timer` 服务，缺失时自动降级为浏览器定时器；
-  - 任务与偏好持久化在 `localStorage['dsh.sched-send.v1']`，刷新页面后自动恢复。
+  - 任务与偏好持久化在 `localStorage['dsh.sched-send.v1']`，附件字节在本机 IndexedDB，刷新页面后自动恢复；
+  - 通过可选的 `conversation` 服务挂回 / 重建附件（该服务缺失时自动降级为「待处理」，不会丢附件）。
 - 纯 ESM、零运行时依赖、无需构建。
 
 ## 使用
 
-1. 在输入框输入消息；
+1. 在输入框输入消息（可同时挂上图片 / 文件，附件会跟着任务一起定时）；
 2. 点击输入框右侧的 **⏰ 定时**（或 ⚙ 配置）打开配置面板；
 3. 选择 **智能时段** 或 **自定义时间**（含日期快捷 / 日期选择器）；
 4. 点击 **加入 · HH:MM 发送** —— 任务加入列表，输入框自动清空，可继续输入下一条并排队；
@@ -80,22 +83,24 @@ dsh-sleep-send/
 
 ## 持久化与恢复
 
-- 存储键：`localStorage['dsh.sched-send.v1']`，内容为 `{ mode, custom, schedules }`；
-- 每次任务增删 / 到期发送后即时写回；
+- 存储键：`localStorage['dsh.sched-send.v1']`，内容为 `{ mode, custom, schedules }`（任务里带附件元信息）；
+- 附件字节单独存在本机 IndexedDB 库 `dsh-sched-send-blobs`，按任务 id 一一对应，单任务上限 60 MB；
+- 每次任务增删 / 到期发送后即时写回；任务被删除或发送成功后，对应字节一并清理；
 - 页面刷新并重新激活插件后，自动认领本会话的持久化任务：
   - 未到期任务保留并继续倒计时；
   - **15 分钟内过期**的任务立即补发；
-  - 更早的过期任务丢弃（避免刷新后补发陈旧消息）。
+  - 更早的过期任务丢弃（避免刷新后补发陈旧消息）；
+  - 带附件的任务先尝试用 IndexedDB 字节重建附件，重建成功才发送，失败则标为「待处理」。
 
 ## 数据与隐私
 
-- 所有任务仅保存在**当前浏览器**的 `localStorage` 中，不上传任何服务器；
-- 更换浏览器 / 无痕窗口 / 清除站点数据会丢失任务。
+- 所有任务仅保存在**当前浏览器**的 `localStorage` 中，附件字节只存在本机 IndexedDB，均不上传任何服务器；
+- 更换浏览器 / 无痕窗口 / 清除站点数据会丢失任务与附件字节。
 
 ## 开发
 
 ```bash
-npm test          # node --check index.js && node --check client.js
+npm test          # 语法检查 + 附件行为回归测试（test/attachment.test.mjs）
 ```
 
 ## 升级后插件被回退？一键恢复
