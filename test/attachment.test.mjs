@@ -27,6 +27,8 @@ const reactState = { effects: [] }
 const React = {
   useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}] },
   useEffect(fn) { reactState.effects.push(fn) },
+  useLayoutEffect() {}, // No DOM mount here; the browser fixture tests native dialog layout.
+  useRef(initial) { return { current: initial } },
   createElement(type, props, ...children) {
     const kids = children.length === 0 ? undefined : children.length === 1 ? children[0] : children
     return { type, props: props || {}, children: kids }
@@ -61,7 +63,7 @@ function findButton(tree, match) {
   const test = typeof match === 'function' ? match : (label) => label === match
   walk(tree, (n) => {
     if (hit) return
-    if (n.type === 'button' && test(textOf(n))) hit = n
+    if (n.type === 'button' && test(textOf(n), n.props)) hit = n
   })
   return hit
 }
@@ -149,7 +151,7 @@ function makeActions(input) {
   }
 }
 
-function loadPlugin({ localStorage, indexedDB, conversation }) {
+function loadPlugin({ localStorage, indexedDB, conversation, DateImpl = Date }) {
   const timers = {
     intervals: [],
     timeouts: [],
@@ -162,7 +164,7 @@ function loadPlugin({ localStorage, indexedDB, conversation }) {
     File,
     Blob,
     Promise,
-    Date,
+    Date: DateImpl,
     Math,
     JSON,
     Set,
@@ -216,6 +218,56 @@ const target = (offsetMs) => Date.now() + offsetMs
 function attachmentFile(name = '报告.pdf') {
   return new File(['hello attachment'], name, { type: 'application/pdf' })
 }
+
+test('打开定时面板按当前本地时间重算 +10 分钟，跨午夜且只在重新打开时重置', () => {
+  let now = new Date(2026, 11, 31, 23, 20, 46, 782).getTime()
+  class FixedDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])) }
+    static now() { return now }
+  }
+  const original = { id: 'existing', text: '已设定任务', target: new Date(2027, 0, 3, 12).getTime(), mode: 'custom', attachments: [], held: '', attempts: 0 }
+  const localStorage = makeLocalStorage({
+    mode: 'auto', custom: { date: '2027-02-01', time: '12:30' }, schedules: { 'sess-1': [original] },
+  })
+  const plugin = loadPlugin({ localStorage, indexedDB: makeIdb(), conversation: makeConversation(), DateImpl: FixedDate })
+  const input = { draft: '新草稿', attachmentIds: [], phase: 'plain' }
+  const actions = makeActions(input)
+  const props = { sessionId: 'sess-1', useInput: (sel) => sel(input), inputActions: actions }
+  const panel = () => render(plugin.Popover, props)
+  const open = () => findButton(render(plugin.Button, props), (_label, button) => button['aria-haspopup'] === 'dialog').props.onClick()
+  const press = (label) => findButton(panel(), label).props.onClick()
+  const timeFields = () => {
+    const fields = {}
+    walk(panel(), (node) => { if (node.type === 'input') fields[node.props.type] = node.props })
+    return fields
+  }
+  const visibleTime = () => {
+    const { date, time } = timeFields()
+    return [date.value, time.value]
+  }
+
+  open()
+  assert.equal(findButton(panel(), '智能时段').props['aria-pressed'], true, '打开不改变默认智能模式')
+  press('自定义时间')
+  assert.deepEqual(visibleTime(), ['2026-12-31', '23:30'], '覆盖上次选的未来日期和时间')
+  timeFields().date.onChange({ target: { value: '2027-01-08' } })
+  timeFields().time.onChange({ target: { value: '13:45' } })
+  press('智能时段')
+  press('自定义时间')
+  assert.deepEqual(visibleTime(), ['2027-01-08', '13:45'], '同一次打开保留手选值')
+
+  press('✕')
+  assert.equal(panel(), null)
+  now = new Date(2026, 11, 31, 23, 56, 47, 876).getTime()
+  open()
+  assert.equal(findButton(panel(), '自定义时间').props['aria-pressed'], true, '也保留已选的自定义模式')
+  assert.deepEqual(visibleTime(), ['2027-01-01', '00:06'], '重开重新计算，跨年且与快捷项同一分钟精度')
+  press('10分钟后')
+  assert.deepEqual(visibleTime(), ['2027-01-01', '00:06'])
+  assert.deepEqual(localStorage.read().schedules['sess-1'], [original], '原任务不变')
+  assert.equal(input.draft, '新草稿')
+  assert.deepEqual(actions.log, [], '打开、关闭和编辑定时选项不提交也不修改草稿')
+})
 
 test('设定任务时记下附件、摘走草稿里的附件，并把字节存进 IndexedDB', async () => {
   const localStorage = makeLocalStorage(null)
